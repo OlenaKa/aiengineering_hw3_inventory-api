@@ -25,7 +25,10 @@ export function createDb(path: string): Db {
   if (path !== ":memory:") {
     mkdirSync(dirname(path), { recursive: true });
   }
-  const db = drizzle(new Database(path), { schema });
+  const sqlite = new Database(path);
+  // Off by default in SQLite; needed for ON DELETE CASCADE from users to sessions.
+  sqlite.pragma("foreign_keys = ON");
+  const db = drizzle(sqlite, { schema });
   migrate(db, { migrationsFolder });
   return db;
 }
