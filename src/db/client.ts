@@ -1,0 +1,31 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import {
+  drizzle,
+  type BetterSQLite3Database,
+} from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import * as schema from "./schema.js";
+
+export type Db = BetterSQLite3Database<typeof schema> & {
+  $client: Database.Database;
+};
+
+// Resolves to <project root>/drizzle from both src/db and dist/db.
+const migrationsFolder = fileURLToPath(
+  new URL("../../drizzle", import.meta.url),
+);
+
+/**
+ * Opens the SQLite database at `path` (or `:memory:`) and applies all pending migrations.
+ */
+export function createDb(path: string): Db {
+  if (path !== ":memory:") {
+    mkdirSync(dirname(path), { recursive: true });
+  }
+  const db = drizzle(new Database(path), { schema });
+  migrate(db, { migrationsFolder });
+  return db;
+}
