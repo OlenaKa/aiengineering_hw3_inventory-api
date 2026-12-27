@@ -1,6 +1,6 @@
 # 01: Login, "who am I", and an API closed by default
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/auth/spec.md`
 
