@@ -39,9 +39,9 @@ export class UserError extends Error {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/;
-const MAX_NAME_LENGTH = 100;
-const MIN_PASSWORD_LENGTH = 8;
-const MAX_PASSWORD_LENGTH = 256;
+export const MAX_NAME_LENGTH = 100;
+export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 256;
 
 function isRole(value: string): value is Role {
   return (roles as readonly string[]).includes(value);

@@ -23,6 +23,12 @@ Then check that the server is up:
 curl -i http://localhost:3000/health
 ```
 
+Every other endpoint needs a logged-in User, and there is no public registration. Create the first Admin from the command line (see [Creating Users from the command line](#creating-users-from-the-command-line)):
+
+```sh
+npm run user:create -- --email olena@example.com --name "Olena" --role admin
+```
+
 ## Configuration
 
 Environment variables, read from `.env` if it exists:
@@ -46,6 +52,7 @@ Environment variables, read from `.env` if it exists:
 | `npm run format`       | Format with Prettier                                         |
 | `npm run format:check` | Check formatting                                             |
 | `npm run db:generate`  | Generate a migration from `src/db/schema.ts` into `drizzle/` |
+| `npm run user:create`  | Create a User from the command line, see below               |
 | `npm run check`        | typecheck + lint + format:check + test                       |
 
 ## Database migrations
@@ -87,6 +94,42 @@ Requires a Session. Returns `200 {"id", "email", "name", "role"}` for the logged
 curl -i -b cookies.txt http://localhost:3000/auth/me
 ```
 
+### Creating Users from the command line
+
+```sh
+npm run user:create -- --email <email> --name <name> [--role admin|worker]
+```
+
+Creates a User in the database at `DATABASE_PATH` (read from `.env` if it exists, like the server), with the same rules as the API: email, name, Role and password length (8 to 256 characters) are checked by the same Users module, and a taken email is refused in any letter case. Without `--role` the User is a Worker. Use it to create the first Admin, who can then log in and manage Users through the API.
+
+The password is never an argument, so it does not end up in shell history or the process list:
+
+- When stdin is a terminal, the command asks for it twice in a hidden prompt.
+- Otherwise it reads the first line of stdin, for use in scripts.
+
+```sh
+# Interactive: asks for the password twice
+npm run user:create -- --email olena@example.com --name "Olena" --role admin
+
+# Scripted: password on stdin
+printf '%s\n' "$ADMIN_PASSWORD" | npm run user:create -- --email olena@example.com --name "Olena" --role admin
+```
+
+On success it prints the created User, e.g. `Created Admin olena@example.com (id 1)`, and exits with `0`. On failure it prints a message to stderr and exits with:
+
+- `1` for invalid input, a taken email, mismatched passwords or no password on stdin. No User is created.
+- `2` for missing `--email` or `--name`, or any other argument, together with usage.
+- `130` when the prompt is cancelled with Ctrl-C.
+
+Then log in through the API with the new User and check who you are:
+
+```sh
+curl -i -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"email":"olena@example.com","password":"<the password>"}' \
+  http://localhost:3000/auth/login
+curl -i -b cookies.txt http://localhost:3000/auth/me
+```
+
 ### Errors
 
 Every error is JSON `{"error": "<code>"}`. An unexpected error gives `500 {"error":"internal_error"}`.
@@ -97,8 +140,9 @@ Every error is JSON `{"error": "<code>"}`. An unexpected error gives `500 {"erro
 src/
   app.ts               createApp({ db, cookieSecure, now }): the Express app, without listening
   server.ts            entry point: config, database, listen
+  cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
-  users.ts             Users module: creating Users (with validation) and checking credentials
+  users.ts             Users module: creating Users (with validation) and checking credentials, shared by the API and the CLI
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: create, look up by token
   auth/middleware.ts   deny-by-default authentication middleware
