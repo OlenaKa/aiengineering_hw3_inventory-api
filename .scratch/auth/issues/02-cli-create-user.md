@@ -1,6 +1,6 @@
 # 02: CLI to create a User (the first Admin)
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/auth/spec.md`
 
