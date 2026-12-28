@@ -1,6 +1,15 @@
 import { Router, type CookieOptions, type RequestHandler } from "express";
-import { currentUser, SESSION_COOKIE } from "../auth/middleware.js";
-import { createSession, SESSION_DURATION_MS } from "../auth/sessions.js";
+import {
+  currentSessionToken,
+  currentUser,
+  SESSION_COOKIE,
+  sessionToken,
+} from "../auth/middleware.js";
+import {
+  deleteSession,
+  SESSION_DURATION_MS,
+  startSession,
+} from "../auth/sessions.js";
 import type { Db } from "../db/client.js";
 import { authenticateUser } from "../users.js";
 
@@ -10,12 +19,14 @@ export interface AuthRouteDeps {
   now: () => Date;
 }
 
+// Shared by setting and clearing the cookie: a browser only replaces a cookie
+// whose attributes match. `Max-Age` is added on login only, since a cleared
+// cookie must expire at once.
 function sessionCookieOptions(cookieSecure: boolean): CookieOptions {
   return {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
-    maxAge: SESSION_DURATION_MS,
     secure: cookieSecure,
   };
 }
@@ -55,15 +66,28 @@ export function loginHandler({
       res.status(401).json({ error: "invalid_credentials" });
       return;
     }
-    const token = createSession(db, user.id, now());
-    res.cookie(SESSION_COOKIE, token, sessionCookieOptions(cookieSecure));
+    const token = startSession(db, user.id, now(), sessionToken(req));
+    res.cookie(SESSION_COOKIE, token, {
+      ...sessionCookieOptions(cookieSecure),
+      maxAge: SESSION_DURATION_MS,
+    });
     res.status(200).json(user);
   };
 }
 
 /** Auth routes that need a Session. Mounted after `authenticate`. */
-export function protectedAuthRouter(): Router {
+export function protectedAuthRouter({
+  db,
+  cookieSecure,
+}: Omit<AuthRouteDeps, "now">): Router {
   const router = Router();
+
+  // Ends only the Session this request came with.
+  router.post("/auth/logout", (_req, res) => {
+    deleteSession(db, currentSessionToken(res));
+    res.clearCookie(SESSION_COOKIE, sessionCookieOptions(cookieSecure));
+    res.status(204).end();
+  });
 
   router.get("/auth/me", (_req, res) => {
     res.status(200).json(currentUser(res));

@@ -40,7 +40,7 @@ export function createApp({
 
   // Protected.
   app.use(express.json());
-  app.use(protectedAuthRouter());
+  app.use(protectedAuthRouter({ db, cookieSecure }));
 
   app.use(notFound);
   app.use(errorHandler);

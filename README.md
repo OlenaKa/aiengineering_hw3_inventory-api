@@ -80,6 +80,8 @@ Public. Body `{"email": "...", "password": "..."}`. The email is matched in any 
 - `401 {"error":"invalid_credentials"}` for an unknown email or a wrong password (indistinguishable, in timing too), no cookie
 - `400 {"error":"invalid_request"}` for malformed JSON or a missing or non-string field
 
+A User can hold several Sessions at once, for example one per device. A successful login that carries a `session` cookie replaces that Session: the old token stops working, while the User's Sessions on other devices keep working. Every successful login also deletes all expired Sessions of all Users, so there is no background job to run.
+
 ```sh
 curl -i -c cookies.txt -H 'Content-Type: application/json' \
   -d '{"email":"olena@example.com","password":"correct horse"}' \
@@ -92,6 +94,17 @@ Requires a Session. Returns `200 {"id", "email", "name", "role"}` for the logged
 
 ```sh
 curl -i -b cookies.txt http://localhost:3000/auth/me
+```
+
+### `POST /auth/logout`
+
+Requires a Session. Ends the Session the request came with at once and clears the `session` cookie with the attributes it was set with. The User's other Sessions keep working.
+
+- `204` with no body; the old token then gets `401 {"error":"unauthenticated"}`
+- `401 {"error":"unauthenticated"}` without a valid Session (none, unknown, expired or already logged out)
+
+```sh
+curl -i -b cookies.txt -c cookies.txt -X POST http://localhost:3000/auth/logout
 ```
 
 ### Creating Users from the command line
@@ -144,12 +157,12 @@ src/
   config.ts            environment configuration
   users.ts             Users module: creating Users (with validation) and checking credentials, shared by the API and the CLI
   auth/password.ts     scrypt password hashing
-  auth/sessions.ts     Sessions: create, look up by token
+  auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
   auth/middleware.ts   deny-by-default authentication middleware
   db/client.ts         createDb(path): opens SQLite and applies migrations
   db/schema.ts         Drizzle table definitions (users, sessions)
   routes/health.ts     GET /health
-  routes/auth.ts       POST /auth/login, GET /auth/me
+  routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
   routes/errors.ts     JSON 404 and error handlers
 drizzle/            generated SQL migrations
 tests/              Vitest + supertest tests

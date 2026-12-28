@@ -35,6 +35,13 @@ function sessionCookie(response: request.Response): string | undefined {
   return header?.find((cookie) => cookie.startsWith("session="));
 }
 
+/** The `session=<token>` pair a response set, to send back as a Cookie. */
+function sessionPair(response: request.Response): string {
+  const cookie = sessionCookie(response);
+  if (!cookie) throw new Error("response set no session cookie");
+  return cookie.split(";")[0]!;
+}
+
 /** Logs in and returns the `session=<token>` pair to send back as a Cookie. */
 async function login(
   app: Express,
@@ -45,9 +52,7 @@ async function login(
     .post("/auth/login")
     .send({ email, password });
   expect(response.status).toBe(200);
-  const cookie = sessionCookie(response);
-  if (!cookie) throw new Error("login set no session cookie");
-  return cookie.split(";")[0]!;
+  return sessionPair(response);
 }
 
 describe("POST /auth/login", () => {
@@ -131,6 +136,41 @@ describe("POST /auth/login", () => {
     expect(response.body).toEqual({ error: "invalid_request" });
   });
 
+  it("lets a User hold several Sessions at once", async () => {
+    const { app } = await setup();
+    const laptop = await login(app);
+    const phone = await login(app);
+
+    const fromLaptop = await request(app).get("/auth/me").set("Cookie", laptop);
+    const fromPhone = await request(app).get("/auth/me").set("Cookie", phone);
+
+    expect(laptop).not.toBe(phone);
+    expect(fromLaptop.status).toBe(200);
+    expect(fromPhone.status).toBe(200);
+  });
+
+  it("replaces the Session the request carries and keeps the User's others", async () => {
+    const { app } = await setup();
+    const browser = await login(app);
+    const phone = await login(app);
+
+    const response = await request(app)
+      .post("/auth/login")
+      .set("Cookie", browser)
+      .send({ email: "worker@example.com", password: PASSWORD });
+
+    expect(response.status).toBe(200);
+    const replacement = sessionPair(response);
+    expect(replacement).not.toBe(browser);
+    const statuses = await Promise.all(
+      [browser, replacement, phone].map(
+        async (cookie) =>
+          (await request(app).get("/auth/me").set("Cookie", cookie)).status,
+      ),
+    );
+    expect(statuses).toEqual([401, 200, 200]);
+  });
+
   it("answers malformed JSON with invalid_request", async () => {
     const { app } = await setup();
 
@@ -207,6 +247,94 @@ describe("GET /auth/me", () => {
   });
 });
 
+describe("POST /auth/logout", () => {
+  it("ends the Session and clears the cookie with the attributes it was set with", async () => {
+    const { app } = await setup();
+    const cookie = await login(app);
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Cookie", cookie);
+
+    expect(response.status).toBe(204);
+    const cleared = sessionCookie(response);
+    expect(cleared).toMatch(/^session=;/);
+    expect(cleared).toContain("Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+    expect(cleared).toContain("HttpOnly");
+    expect(cleared).toContain("SameSite=Lax");
+    expect(cleared).toContain("Path=/");
+    expect(cleared).not.toContain("Secure");
+    expect(cleared).not.toContain("Max-Age");
+    const me = await request(app).get("/auth/me").set("Cookie", cookie);
+    expect(me.status).toBe(401);
+    expect(me.body).toEqual({ error: "unauthenticated" });
+  });
+
+  it("clears a Secure cookie unless cookieSecure is false", async () => {
+    const { db } = await setup();
+    const app = createApp({ db });
+    const cookie = await login(app);
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Cookie", cookie);
+
+    expect(response.status).toBe(204);
+    expect(sessionCookie(response)).toContain("Secure");
+  });
+
+  it.each([
+    ["no cookie", undefined],
+    ["an unknown token", "session=" + "A".repeat(43)],
+  ])("answers %s with unauthenticated", async (_case, cookie) => {
+    const { app } = await setup();
+    await login(app);
+
+    const req = request(app).post("/auth/logout");
+    const response = await (cookie ? req.set("Cookie", cookie) : req);
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: "unauthenticated" });
+  });
+
+  it("answers a second logout with the same token with unauthenticated", async () => {
+    const { app } = await setup();
+    const cookie = await login(app);
+    await request(app).post("/auth/logout").set("Cookie", cookie);
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Cookie", cookie);
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: "unauthenticated" });
+  });
+
+  it("answers an expired Session with unauthenticated", async () => {
+    const { app, clock } = await setup();
+    const cookie = await login(app);
+    clock.advance(SEVEN_DAYS_MS);
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Cookie", cookie);
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ error: "unauthenticated" });
+  });
+
+  it("ends only the Session it was called with", async () => {
+    const { app } = await setup();
+    const laptop = await login(app);
+    const phone = await login(app);
+
+    await request(app).post("/auth/logout").set("Cookie", laptop);
+
+    const me = await request(app).get("/auth/me").set("Cookie", phone);
+    expect(me.status).toBe(200);
+  });
+});
+
 describe("Session storage", () => {
   it("stores only the SHA-256 hash of the token, expiring seven days after creation", async () => {
     const { app, db, worker } = await setup();
@@ -222,6 +350,33 @@ describe("Session storage", () => {
         createdAt: new Date("2026-03-02T09:00:00.000Z"),
         expiresAt: new Date("2026-03-09T09:00:00.000Z"),
       },
+    ]);
+  });
+
+  it("deletes the expired Sessions of all Users on every login and keeps valid ones", async () => {
+    const { app, db, clock, worker } = await setup();
+    const admin = await createUser(db, {
+      email: "admin@example.com",
+      name: "Shop Admin",
+      password: PASSWORD,
+      role: "admin",
+    });
+    await login(app);
+    await login(app, "admin@example.com");
+    clock.advance(SEVEN_DAYS_MS - 1000);
+    await login(app);
+    clock.advance(1000);
+
+    await login(app, "admin@example.com");
+
+    const stored = db
+      .select({ userId: sessions.userId, createdAt: sessions.createdAt })
+      .from(sessions)
+      .orderBy(sessions.createdAt)
+      .all();
+    expect(stored).toEqual([
+      { userId: worker.id, createdAt: new Date("2026-03-09T08:59:59.000Z") },
+      { userId: admin.id, createdAt: new Date("2026-03-09T09:00:00.000Z") },
     ]);
   });
 
