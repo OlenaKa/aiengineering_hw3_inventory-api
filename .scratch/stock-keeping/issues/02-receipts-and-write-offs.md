@@ -1,6 +1,6 @@
 # 02: Record Receipts and Write-offs, with Stock
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/stock-keeping/spec.md`
 
