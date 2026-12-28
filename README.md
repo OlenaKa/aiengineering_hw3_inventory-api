@@ -326,6 +326,27 @@ Both accept only plain decimal digits. Any other value (`0` or `201` as the `lim
 
 The response is `200 {"items": [...], "total": N}`, where `total` counts every entry of the list, not only this page. For example, with 120 entries, `?limit=50&offset=100` returns the last 20, with `"total": 120`.
 
+### `GET /products`
+
+The Stock list: every Product with its current Stock and Low stock flag, each shown as above. Products with Stock 0 are included. Paginated, see [Pagination](#pagination).
+
+Sorted by name without regard to letter case, then by SKU without regard to letter case, then by id. Letter case is ignored beyond ASCII too, so `Блюдце` and `блюдце` sort together, as `Bowl` and `bowl` do. The id only keeps the order fixed when two Products have the same name and SKU apart from letter case.
+
+Filter:
+
+- `lowStock=true`: only the Products that are Low stock, the ones to order again.
+- `lowStock=false`: only the Products that are not Low stock, including those without a Reorder level.
+- Left out: every Product.
+
+`lowStock` accepts exactly `true` or `false`.
+
+- `200 {"items": [<Product>, ...], "total": N}`, where `total` counts every Product that matches the filter, not only this page
+- `400 {"error":"invalid_request"}`: a `lowStock` other than `true` or `false` (including another letter case or the filter given twice), or a bad `limit` or `offset`
+
+```sh
+curl -i -b cookies.txt 'http://localhost:3000/products?lowStock=true&limit=20'
+```
+
 ### `GET /products/:id/movements`
 
 The Product's Movement history: its Movements, newest first, each shown as above with the Stock right after it and the User who recorded it. Paginated, see [Pagination](#pagination).
@@ -353,17 +374,17 @@ src/
   cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
   users.ts             Users module: creating (with validation), listing and deleting Users, and checking credentials, shared by the API and the CLI
-  stock-keeping.ts     Stock keeping module: creating (with validation), reading and changing Products, with their Stock and Low stock flag; recording and listing Movements
+  stock-keeping.ts     Stock keeping module: creating (with validation), reading, listing (filtered and paged) and changing Products, with their Stock and Low stock flag; recording and listing Movements
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
   auth/middleware.ts   deny-by-default authentication middleware and the requireAdmin guard
-  db/client.ts         createDb(path): opens SQLite and applies migrations
+  db/client.ts         createDb(path): opens SQLite, registers unicode_lower for sorting and applies migrations
   db/schema.ts         Drizzle table definitions (users, sessions, products, movements)
   db/errors.ts         recognising database errors, such as a broken unique index
   routes/health.ts     GET /health
   routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
   routes/users.ts      GET /users, POST /users, DELETE /users/:id (Admin-only)
-  routes/products.ts   POST /products, GET /products/:id, PATCH /products/:id, POST /products/:id/movements, GET /products/:id/movements
+  routes/products.ts   GET /products, POST /products, GET /products/:id, PATCH /products/:id, POST /products/:id/movements, GET /products/:id/movements
   routes/ids.ts        parsePathId: reads a numeric id in a path, shared by the routers
   routes/pagination.ts parsePagination: reads the limit and offset of a paginated list, shared by the list endpoints
   routes/errors.ts     JSON 404 and error handlers

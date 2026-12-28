@@ -31,6 +31,12 @@ export function createDb(path: string): Db {
   const sqlite = new Database(path);
   // Off by default in SQLite; needed for ON DELETE CASCADE from users to sessions.
   sqlite.pragma("foreign_keys = ON");
+  // SQLite's own lower() changes only ASCII letters. This one changes every
+  // letter JavaScript knows, so that sorting ignores letter case in names
+  // like "Блюдце" too. Only queries use it, never the schema.
+  sqlite.function("unicode_lower", { deterministic: true }, (value: unknown) =>
+    typeof value === "string" ? value.toLowerCase() : value,
+  );
   const db = drizzle(sqlite, { schema });
   migrate(db, { migrationsFolder });
   return db;

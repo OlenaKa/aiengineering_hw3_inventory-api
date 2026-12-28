@@ -7,6 +7,7 @@ import {
   createProduct,
   getProduct,
   listMovements,
+  listProducts,
   recordMovement,
   updateProduct,
   StockKeepingError,
@@ -40,6 +41,16 @@ export function productsRouter({ db, now }: ProductRouteDeps): Router {
     } catch (error) {
       answerBrokenRule(res, error);
     }
+  });
+
+  router.get("/products", (req, res) => {
+    const lowStock = parseFlag(req.query.lowStock);
+    const paging = parsePagination(req.query);
+    if (lowStock === "invalid" || paging === "invalid") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    res.status(200).json(listProducts(db, { lowStock }, paging));
   });
 
   router.get("/products/:id", (req, res) => {
@@ -124,6 +135,18 @@ export function productsRouter({ db, now }: ProductRouteDeps): Router {
   });
 
   return router;
+}
+
+/**
+ * Reads a yes-or-no filter of a query: exactly `true` or `false`, or
+ * `undefined` when it is left out. Anything else, including the filter given
+ * twice, is `"invalid"`.
+ */
+function parseFlag(raw: unknown): boolean | undefined | "invalid" {
+  if (raw === undefined) return undefined;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return "invalid";
 }
 
 /** Answers a broken Stock keeping rule with its code, and rethrows any other error. */

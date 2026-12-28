@@ -1,4 +1,4 @@
-import { count, desc, eq } from "drizzle-orm";
+import { count, desc, eq, not, sql } from "drizzle-orm";
 import type { Db, Transaction } from "./db/client.js";
 import { isUniqueViolation } from "./db/errors.js";
 import {
@@ -51,6 +51,12 @@ export interface NewMovement {
   note?: string | null;
 }
 
+/** Which Products to list: a filter left out keeps every Product. */
+export interface ProductFilter {
+  /** `true` keeps only Low stock Products, `false` only the others. */
+  lowStock?: boolean;
+}
+
 /** Which page of a list to read: at most `limit` entries, after skipping `offset`. */
 export interface Paging {
   limit: number;
@@ -88,6 +94,7 @@ export const MAX_REORDER_LEVEL = 1_000_000;
 export const MAX_QUANTITY = 1_000_000;
 export const MAX_NOTE_LENGTH = 500;
 
+/** Low stock here must match `isLowStockRow`, its SQL twin used by `listProducts`. */
 function toProduct(row: typeof products.$inferSelect, stock: number): Product {
   const archived = row.archivedAt !== null;
   return {
@@ -121,6 +128,74 @@ export function createProduct(db: Db, input: NewProduct): Product {
 export function getProduct(db: Db, id: number): Product | undefined {
   const row = findProductRow(db, id);
   return row && toProduct(row, currentStock(db, id));
+}
+
+/**
+ * The Stock of the Product in the current `products` row, in SQL: its latest
+ * Movement's `stock_after`, or 0 without Movements. The same rule as
+ * `currentStock`, for queries over many Products.
+ */
+// Qualified by hand: Drizzle leaves out table names in a query over one table,
+// which would turn the outer `products.id` into the subquery's `movements.id`.
+const stockOfRow = sql<number>`coalesce((
+  select "movements"."stock_after" from "movements"
+  where "movements"."product_id" = "products"."id"
+  order by "movements"."id" desc
+  limit 1
+), 0)`;
+
+/**
+ * Whether the Product in the current `products` row is Low stock, in SQL: the
+ * same rule as `toProduct`. Never NULL, so `not` of it is the other Products.
+ */
+const isLowStockRow = sql`(
+  "products"."archived_at" is null
+  and "products"."reorder_level" is not null
+  and ${stockOfRow} < "products"."reorder_level"
+)`;
+
+/**
+ * One page of the Products that match the filter, with their Stock, sorted by
+ * name without regard to letter case, then by SKU without regard to letter
+ * case, then by id. `total` counts every match, not only this page.
+ */
+export function listProducts(
+  db: Db,
+  filter: ProductFilter,
+  { limit, offset }: Paging,
+): Page<Product> {
+  const where =
+    filter.lowStock === undefined
+      ? undefined
+      : filter.lowStock
+        ? isLowStockRow
+        : not(isLowStockRow);
+  const rows = db
+    .select({ product: products, stock: stockOfRow })
+    .from(products)
+    .where(where)
+    // The id comes last to make the order total. It decides only when two
+    // Products have the same name and the same SKU apart from non-ASCII letter
+    // case, which the SKU index (ASCII lower()) does not refuse.
+    .orderBy(
+      // unicode_lower is registered by createDb.
+      sql`unicode_lower(${products.name})`,
+      sql`unicode_lower(${products.sku})`,
+      products.id,
+    )
+    .limit(limit)
+    .offset(offset)
+    .all();
+  // COUNT without GROUP BY always gives exactly one row.
+  const { total } = db
+    .select({ total: count() })
+    .from(products)
+    .where(where)
+    .get()!;
+  return {
+    items: rows.map(({ product, stock }) => toProduct(product, stock)),
+    total,
+  };
 }
 
 /**
@@ -279,7 +354,10 @@ export function listMovements(
   return { items: rows.map(toMovement), total };
 }
 
-/** The Product's Stock: its latest Movement's `stock_after`, or 0 without Movements. */
+/**
+ * The Product's Stock: its latest Movement's `stock_after`, or 0 without
+ * Movements. Must match `stockOfRow`, its SQL twin used by `listProducts`.
+ */
 function currentStock(db: Db | Transaction, productId: number): number {
   const latest = db
     .select({ stockAfter: movements.stockAfter })
