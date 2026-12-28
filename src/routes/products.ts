@@ -1,0 +1,110 @@
+import { Router, type Response } from "express";
+import type { Db } from "../db/client.js";
+import { parsePathId } from "./ids.js";
+import {
+  createProduct,
+  getProduct,
+  updateProduct,
+  StockKeepingError,
+  type NewProduct,
+  type ProductChanges,
+  type StockKeepingErrorCode,
+} from "../stock-keeping.js";
+
+export interface ProductRouteDeps {
+  db: Db;
+  /** The current time, for the time of a Movement. */
+  now: () => Date;
+}
+
+/** Stock keeping, open to every logged-in User. Mounted after `authenticate`. */
+export function productsRouter({ db }: ProductRouteDeps): Router {
+  const router = Router();
+
+  router.post("/products", (req, res) => {
+    const body: unknown = req.body;
+    if (!isNewProduct(body)) {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const { name, sku, unit, reorderLevel } = body;
+    try {
+      res
+        .status(201)
+        .json(createProduct(db, { name, sku, unit, reorderLevel }));
+    } catch (error) {
+      answerBrokenRule(res, error);
+    }
+  });
+
+  router.get("/products/:id", (req, res) => {
+    const id = parsePathId(req.params.id);
+    if (id === "invalid") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const product = id === undefined ? undefined : getProduct(db, id);
+    if (!product) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.status(200).json(product);
+  });
+
+  router.patch("/products/:id", (req, res) => {
+    const id = parsePathId(req.params.id);
+    const body: unknown = req.body;
+    if (id === "invalid" || !isProductChanges(body)) {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const { name, sku, unit, reorderLevel } = body;
+    try {
+      const product =
+        id === undefined
+          ? undefined
+          : updateProduct(db, id, { name, sku, unit, reorderLevel });
+      if (!product) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.status(200).json(product);
+    } catch (error) {
+      answerBrokenRule(res, error);
+    }
+  });
+
+  return router;
+}
+
+/** Answers a broken Stock keeping rule with its code, and rethrows any other error. */
+function answerBrokenRule(res: Response, error: unknown): void {
+  if (!(error instanceof StockKeepingError)) throw error;
+  res.status(statusOf(error.code)).json({ error: error.code });
+}
+
+function statusOf(code: StockKeepingErrorCode): number {
+  return code === "sku_taken" ? 409 : 400;
+}
+
+function isNewProduct(body: unknown): body is NewProduct {
+  return (
+    isProductChanges(body) && body.name !== undefined && body.sku !== undefined
+  );
+}
+
+/** Whether the body is an object whose Product fields, if any, have the right JSON types. */
+function isProductChanges(body: unknown): body is ProductChanges {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return false;
+  }
+  const { name, sku, unit, reorderLevel } = body as Record<string, unknown>;
+  return (
+    (name === undefined || typeof name === "string") &&
+    (sku === undefined || typeof sku === "string") &&
+    (unit === undefined || typeof unit === "string") &&
+    (reorderLevel === undefined ||
+      reorderLevel === null ||
+      typeof reorderLevel === "number")
+  );
+}

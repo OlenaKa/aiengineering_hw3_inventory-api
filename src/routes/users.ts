@@ -8,6 +8,7 @@ import {
   UserError,
   type NewUser,
 } from "../users.js";
+import { parsePathId } from "./ids.js";
 
 export interface UserRouteDeps {
   db: Db;
@@ -41,21 +42,17 @@ export function usersRouter({ db }: UserRouteDeps): Router {
   });
 
   router.delete("/users/:id", requireAdmin, (req, res) => {
-    // Only plain decimal digits: `Number` alone would also accept " 1", "1e2"
-    // and "0x1".
-    const rawId = req.params.id;
-    if (typeof rawId !== "string" || !/^\d+$/.test(rawId)) {
+    const id = parsePathId(req.params.id);
+    if (id === "invalid") {
       res.status(400).json({ error: "invalid_request" });
       return;
     }
-    const id = Number(rawId);
     // Deleting oneself is refused so that at least one Admin always remains.
     if (id === currentUser(res).id) {
       res.status(409).json({ error: "cannot_delete_self" });
       return;
     }
-    // An id too large to be exact cannot belong to any User.
-    if (!Number.isSafeInteger(id) || !deleteUser(db, id)) {
+    if (id === undefined || !deleteUser(db, id)) {
       res.status(404).json({ error: "not_found" });
       return;
     }

@@ -5,6 +5,7 @@ import {
   verifyPassword,
 } from "./auth/password.js";
 import type { Db } from "./db/client.js";
+import { isUniqueViolation } from "./db/errors.js";
 import { roles, users, type Role } from "./db/schema.js";
 
 /** A User as shown to the outside world: never includes the password hash. */
@@ -85,14 +86,6 @@ export async function createUser(db: Db, input: NewUser): Promise<User> {
     if (isUniqueViolation(error)) throw new UserError("email_taken");
     throw error;
   }
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    error.code === "SQLITE_CONSTRAINT_UNIQUE"
-  );
 }
 
 /**

@@ -1,6 +1,6 @@
 # Inventory API
 
-HTTP API for inventory management in a small shop. So far it has the database wiring, a health check, authentication of Users and User management by Admins: every endpoint except the health check and login requires a Session ([ADR 0003](docs/adr/0003-deny-by-default-authentication.md)).
+HTTP API for inventory management in a small shop. So far it has the database wiring, a health check, authentication of Users, User management by Admins and a catalogue of Products: every endpoint except the health check and login requires a Session ([ADR 0003](docs/adr/0003-deny-by-default-authentication.md)).
 
 ## Stack
 
@@ -191,6 +191,76 @@ Deletes the User and ends all of their Sessions at once: their next request gets
 curl -i -b cookies.txt -X DELETE http://localhost:3000/users/2
 ```
 
+## Stock keeping
+
+The warehouse keeps a catalogue of Products, each with a name, a SKU and a Unit. See [`GLOSSARY.md`](GLOSSARY.md) for the terms. Every endpoint in this section is open to any logged-in User, Worker or Admin, and answers `401 {"error":"unauthenticated"}` without a valid Session.
+
+A Product is shown as:
+
+```json
+{
+  "id": 1,
+  "name": "Blue mug",
+  "sku": "MUG-BLUE",
+  "unit": "pcs",
+  "reorderLevel": 5,
+  "stock": 0,
+  "lowStock": true,
+  "archived": false
+}
+```
+
+- `unit` is always `pcs` (pieces), the only Unit.
+- `reorderLevel` is `null` when the Product has no Reorder level.
+- `stock` is the quantity in the warehouse right now. It is 0 for now, since there is no way to record Receipts and Write-offs yet.
+- `lowStock` is `true` when the Product has a Reorder level and its Stock is strictly below it. So with Stock 0, every Product with a Reorder level is Low stock.
+
+The fields of a Product follow these rules, both when it is created and when it is changed:
+
+- `400 {"error":"invalid_name"}`: `name` is empty or longer than 100 characters after trimming
+- `400 {"error":"invalid_sku"}`: `sku` is empty or longer than 50 characters after trimming, or has whitespace inside
+- `400 {"error":"invalid_unit"}`: `unit` is anything but `pcs`
+- `400 {"error":"invalid_reorder_level"}`: `reorderLevel` is neither `null` nor a whole number from 1 to 1,000,000
+- `409 {"error":"sku_taken"}`: another Product has this SKU in any letter case. A Product's SKU can be changed to its own SKU in another letter case.
+- `400 {"error":"invalid_request"}`: malformed JSON, a body that is not an object, or a field of the wrong JSON type (for example `reorderLevel` as a string). Unknown fields are ignored.
+
+The name and SKU are trimmed, and the SKU is kept in the letter case given. A path id that is not plain decimal digits gives `400 {"error":"invalid_request"}`, and one no Product has gives `404 {"error":"not_found"}`. When several things are wrong, the first of these wins: `400 invalid_request`, `404 not_found`, a field's `400` code, `409`.
+
+### `POST /products`
+
+Body `{"name": "...", "sku": "...", "unit"?: "pcs", "reorderLevel"?: <number> | null}`. `name` and `sku` are required. Without `unit` the Product is counted in pieces, and without `reorderLevel` it has no Reorder level.
+
+- `201` with the Product: Stock 0, not Archived
+- the field errors above; a missing `name` or `sku` gives `400 {"error":"invalid_request"}`
+
+```sh
+curl -i -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"name":"Blue mug","sku":"MUG-BLUE","reorderLevel":5}' \
+  http://localhost:3000/products
+```
+
+### `GET /products/:id`
+
+- `200` with the Product
+- `400 {"error":"invalid_request"}` / `404 {"error":"not_found"}` for a bad or unknown id
+
+```sh
+curl -i -b cookies.txt http://localhost:3000/products/1
+```
+
+### `PATCH /products/:id`
+
+Body: any of `name`, `sku`, `unit` and `reorderLevel`, with the same rules as creation. A field left out stays as it is, `"reorderLevel": null` clears the Reorder level, and an empty object `{}` changes nothing. A refused change changes nothing at all.
+
+- `200` with the updated Product
+- the field errors above, and `400 {"error":"invalid_request"}` / `404 {"error":"not_found"}` for a bad or unknown id
+
+```sh
+curl -i -b cookies.txt -X PATCH -H 'Content-Type: application/json' \
+  -d '{"name":"Big blue mug","reorderLevel":null}' \
+  http://localhost:3000/products/1
+```
+
 ## Errors
 
 Every error is JSON `{"error": "<code>"}`. An unexpected error gives `500 {"error":"internal_error"}`.
@@ -204,14 +274,18 @@ src/
   cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
   users.ts             Users module: creating (with validation), listing and deleting Users, and checking credentials, shared by the API and the CLI
+  stock-keeping.ts     Stock keeping module: creating (with validation), reading and changing Products, with their Stock and Low stock flag
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
   auth/middleware.ts   deny-by-default authentication middleware and the requireAdmin guard
   db/client.ts         createDb(path): opens SQLite and applies migrations
-  db/schema.ts         Drizzle table definitions (users, sessions)
+  db/schema.ts         Drizzle table definitions (users, sessions, products)
+  db/errors.ts         recognising database errors, such as a broken unique index
   routes/health.ts     GET /health
   routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
   routes/users.ts      GET /users, POST /users, DELETE /users/:id (Admin-only)
+  routes/products.ts   POST /products, GET /products/:id, PATCH /products/:id
+  routes/ids.ts        parsePathId: reads a numeric id in a path, shared by the routers
   routes/errors.ts     JSON 404 and error handlers
 drizzle/            generated SQL migrations
 tests/              Vitest + supertest tests

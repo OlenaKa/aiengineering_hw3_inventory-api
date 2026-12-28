@@ -5,6 +5,7 @@ import {
   integer,
   sqliteTable,
   text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const roles = ["admin", "worker"] as const;
@@ -40,5 +41,34 @@ export const sessions = sqliteTable(
   (t) => [
     index("sessions_user_id_idx").on(t.userId),
     index("sessions_expires_at_idx").on(t.expiresAt),
+  ],
+);
+
+export const units = ["pcs"] as const;
+export type Unit = (typeof units)[number];
+
+export const products = sqliteTable(
+  "products",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    name: text("name").notNull(),
+    // Stored trimmed, in the letter case given.
+    sku: text("sku").notNull(),
+    unit: text("unit", { enum: units }).notNull(),
+    reorderLevel: integer("reorder_level"),
+    // Null means not Archived.
+    archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    // A SKU is unique among all Products without regard to letter case.
+    uniqueIndex("products_sku_unique").on(sql`lower(${t.sku})`),
+    check("products_unit_check", sql`${t.unit} in ('pcs')`),
+    check(
+      "products_reorder_level_check",
+      sql`${t.reorderLevel} is null or ${t.reorderLevel} >= 1`,
+    ),
   ],
 );

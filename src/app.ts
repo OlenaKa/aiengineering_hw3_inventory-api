@@ -4,6 +4,7 @@ import type { Db } from "./db/client.js";
 import { loginHandler, protectedAuthRouter } from "./routes/auth.js";
 import { errorHandler, notFound } from "./routes/errors.js";
 import { healthHandler } from "./routes/health.js";
+import { productsRouter } from "./routes/products.js";
 import { usersRouter } from "./routes/users.js";
 
 export interface AppDeps {
@@ -43,6 +44,7 @@ export function createApp({
   app.use(express.json());
   app.use(protectedAuthRouter({ db, cookieSecure }));
   app.use(usersRouter({ db }));
+  app.use(productsRouter({ db, now }));
 
   app.use(notFound);
   app.use(errorHandler);
