@@ -1,6 +1,6 @@
 # 04: Stock list of all Products
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/stock-keeping/spec.md`
 
