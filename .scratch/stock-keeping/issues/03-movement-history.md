@@ -1,6 +1,6 @@
 # 03: Movement history of a Product
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/stock-keeping/spec.md`
 
