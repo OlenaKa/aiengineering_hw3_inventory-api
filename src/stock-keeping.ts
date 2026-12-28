@@ -1,4 +1,4 @@
-import { count, desc, eq, not, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNotNull, isNull, not, sql } from "drizzle-orm";
 import type { Db, Transaction } from "./db/client.js";
 import { isUniqueViolation } from "./db/errors.js";
 import {
@@ -51,9 +51,14 @@ export interface NewMovement {
   note?: string | null;
 }
 
-/** Which Products to list: a filter left out keeps every Product. */
+/** Which Products to list. */
 export interface ProductFilter {
-  /** `true` keeps only Low stock Products, `false` only the others. */
+  /**
+   * `true` keeps only Archived Products, `false` only the others. Left out, it
+   * is `false`: Archived Products leave the everyday Stock list.
+   */
+  archived?: boolean;
+  /** `true` keeps only Low stock Products, `false` only the others. Left out, it keeps both. */
   lowStock?: boolean;
 }
 
@@ -78,7 +83,10 @@ export type StockKeepingErrorCode =
   | "invalid_quantity"
   | "invalid_note"
   | "sku_taken"
-  | "insufficient_stock";
+  | "insufficient_stock"
+  | "product_has_movements"
+  | "stock_not_zero"
+  | "product_archived";
 
 /** Thrown by the Stock keeping module when the input breaks one of its rules. */
 export class StockKeepingError extends Error {
@@ -94,9 +102,16 @@ export const MAX_REORDER_LEVEL = 1_000_000;
 export const MAX_QUANTITY = 1_000_000;
 export const MAX_NOTE_LENGTH = 500;
 
+type ProductRow = typeof products.$inferSelect;
+
+/** Whether the Product is Archived: it has a time of archiving. */
+function isArchived(row: ProductRow): boolean {
+  return row.archivedAt !== null;
+}
+
 /** Low stock here must match `isLowStockRow`, its SQL twin used by `listProducts`. */
-function toProduct(row: typeof products.$inferSelect, stock: number): Product {
-  const archived = row.archivedAt !== null;
+function toProduct(row: ProductRow, stock: number): Product {
+  const archived = isArchived(row);
   return {
     id: row.id,
     name: row.name,
@@ -164,12 +179,16 @@ export function listProducts(
   filter: ProductFilter,
   { limit, offset }: Paging,
 ): Page<Product> {
-  const where =
+  const where = and(
+    filter.archived
+      ? isNotNull(products.archivedAt)
+      : isNull(products.archivedAt),
     filter.lowStock === undefined
       ? undefined
       : filter.lowStock
         ? isLowStockRow
-        : not(isLowStockRow);
+        : not(isLowStockRow),
+  );
   const rows = db
     .select({ product: products, stock: stockOfRow })
     .from(products)
@@ -201,7 +220,7 @@ export function listProducts(
 /**
  * Changes the fields given of the Product with this id and returns it, or
  * `undefined` if there is no such Product. Nothing changes if any field breaks
- * a rule.
+ * a rule. An Archived Product takes no edits, not even an empty one.
  */
 export function updateProduct(
   db: Db,
@@ -217,6 +236,7 @@ export function updateProduct(
   if (changes.reorderLevel !== undefined) {
     values.reorderLevel = validReorderLevel(changes.reorderLevel);
   }
+  if (isArchived(row)) throw new StockKeepingError("product_archived");
   const stock = currentStock(db, id);
   if (Object.keys(values).length === 0) return toProduct(row, stock);
   const updated = refuseTakenSku(() =>
@@ -229,6 +249,81 @@ export function updateProduct(
   );
   // Read just above, and this runs synchronously, so the row is still there.
   return toProduct(updated!, stock);
+}
+
+/**
+ * Deletes the Product with this id, Archived or not, and returns whether there
+ * was one. A Product with any Movement is never deleted, so that no history is
+ * lost (ADR 0006): it can be archived instead.
+ *
+ * Checking for Movements and deleting happen in one transaction, so no
+ * Movement can come in between. The foreign key from `movements` would refuse
+ * it anyway; this turns that into a rule with its own code.
+ */
+export function deleteProduct(db: Db, id: number): boolean {
+  return db.transaction((tx) => {
+    if (!findProductRow(tx, id)) return false;
+    if (hasMovements(tx, id)) {
+      throw new StockKeepingError("product_has_movements");
+    }
+    tx.delete(products).where(eq(products.id, id)).run();
+    return true;
+  });
+}
+
+/**
+ * Archives the Product with this id at `archivedAt` and returns it, or
+ * `undefined` if there is no such Product. Only a Product with Stock 0 can be
+ * archived, so no Product with Stock leaves the Stock list. An Archived
+ * Product is returned unchanged.
+ *
+ * Reading the Stock and archiving happen in one transaction, so no Receipt can
+ * come in between.
+ */
+export function archiveProduct(
+  db: Db,
+  id: number,
+  archivedAt: Date,
+): Product | undefined {
+  return db.transaction((tx) => {
+    const row = findProductRow(tx, id);
+    if (!row) return undefined;
+    const stock = currentStock(tx, id);
+    if (isArchived(row)) return toProduct(row, stock);
+    if (stock !== 0) throw new StockKeepingError("stock_not_zero");
+    const updated = tx
+      .update(products)
+      .set({ archivedAt })
+      .where(eq(products.id, id))
+      .returning()
+      .get();
+    // Read just above, in the same transaction, so the row is still there.
+    return toProduct(updated!, stock);
+  });
+}
+
+/**
+ * Unarchives the Product with this id and returns it, or `undefined` if there
+ * is no such Product. A Product that is not Archived is returned unchanged.
+ */
+export function unarchiveProduct(db: Db, id: number): Product | undefined {
+  const row = db
+    .update(products)
+    .set({ archivedAt: null })
+    .where(eq(products.id, id))
+    .returning()
+    .get();
+  return row && toProduct(row, currentStock(db, id));
+}
+
+function hasMovements(db: Db | Transaction, productId: number): boolean {
+  const first = db
+    .select({ id: movements.id })
+    .from(movements)
+    .where(eq(movements.productId, productId))
+    .limit(1)
+    .get();
+  return first !== undefined;
 }
 
 function findProductRow(db: Db | Transaction, id: number) {
@@ -286,8 +381,8 @@ function validReorderLevel(level: number | null): number | null {
 /**
  * Records a Movement of the Product with this id, at `recordedAt`, by
  * `recordedBy`, and returns it, or `undefined` if there is no such Product.
- * A Write-off of more than the current Stock is refused, so Stock is never
- * negative.
+ * An Archived Product takes no Movements. A Write-off of more than the current
+ * Stock is refused, so Stock is never negative.
  *
  * Reading the Stock, checking it and inserting the Movement happen in one
  * transaction, so no other Movement can come in between (ADR 0005).
@@ -300,10 +395,12 @@ export function recordMovement(
   recordedBy: User,
 ): Movement | undefined {
   return db.transaction((tx) => {
-    if (!findProductRow(tx, productId)) return undefined;
+    const productRow = findProductRow(tx, productId);
+    if (!productRow) return undefined;
     const type = validType(input.type);
     const quantity = validQuantity(input.quantity);
     const note = validNote(input.note);
+    if (isArchived(productRow)) throw new StockKeepingError("product_archived");
     const stock = currentStock(tx, productId);
     const stockAfter = type === "receipt" ? stock + quantity : stock - quantity;
     if (stockAfter < 0) throw new StockKeepingError("insufficient_stock");

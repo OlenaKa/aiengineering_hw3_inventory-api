@@ -4,11 +4,14 @@ import type { Db } from "../db/client.js";
 import { parsePathId } from "./ids.js";
 import { parsePagination } from "./pagination.js";
 import {
+  archiveProduct,
   createProduct,
+  deleteProduct,
   getProduct,
   listMovements,
   listProducts,
   recordMovement,
+  unarchiveProduct,
   updateProduct,
   StockKeepingError,
   type NewMovement,
@@ -19,7 +22,7 @@ import {
 
 export interface ProductRouteDeps {
   db: Db;
-  /** The current time, for the time of a Movement. */
+  /** The current time, for the time of a Movement or of archiving. */
   now: () => Date;
 }
 
@@ -44,13 +47,18 @@ export function productsRouter({ db, now }: ProductRouteDeps): Router {
   });
 
   router.get("/products", (req, res) => {
+    const archived = parseFlag(req.query.archived);
     const lowStock = parseFlag(req.query.lowStock);
     const paging = parsePagination(req.query);
-    if (lowStock === "invalid" || paging === "invalid") {
+    if (
+      archived === "invalid" ||
+      lowStock === "invalid" ||
+      paging === "invalid"
+    ) {
       res.status(400).json({ error: "invalid_request" });
       return;
     }
-    res.status(200).json(listProducts(db, { lowStock }, paging));
+    res.status(200).json(listProducts(db, { archived, lowStock }, paging));
   });
 
   router.get("/products/:id", (req, res) => {
@@ -88,6 +96,56 @@ export function productsRouter({ db, now }: ProductRouteDeps): Router {
     } catch (error) {
       answerBrokenRule(res, error);
     }
+  });
+
+  router.delete("/products/:id", (req, res) => {
+    const id = parsePathId(req.params.id);
+    if (id === "invalid") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    try {
+      if (id === undefined || !deleteProduct(db, id)) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.status(204).end();
+    } catch (error) {
+      answerBrokenRule(res, error);
+    }
+  });
+
+  router.post("/products/:id/archive", (req, res) => {
+    const id = parsePathId(req.params.id);
+    if (id === "invalid") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    try {
+      const product =
+        id === undefined ? undefined : archiveProduct(db, id, now());
+      if (!product) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.status(200).json(product);
+    } catch (error) {
+      answerBrokenRule(res, error);
+    }
+  });
+
+  router.post("/products/:id/unarchive", (req, res) => {
+    const id = parsePathId(req.params.id);
+    if (id === "invalid") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const product = id === undefined ? undefined : unarchiveProduct(db, id);
+    if (!product) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.status(200).json(product);
   });
 
   router.post("/products/:id/movements", (req, res) => {
@@ -155,8 +213,17 @@ function answerBrokenRule(res: Response, error: unknown): void {
   res.status(statusOf(error.code)).json({ error: error.code });
 }
 
+/** Codes for a request that is well-formed but conflicts with the current state. */
+const conflicts: readonly StockKeepingErrorCode[] = [
+  "sku_taken",
+  "insufficient_stock",
+  "product_has_movements",
+  "stock_not_zero",
+  "product_archived",
+];
+
 function statusOf(code: StockKeepingErrorCode): number {
-  return code === "sku_taken" || code === "insufficient_stock" ? 409 : 400;
+  return conflicts.includes(code) ? 409 : 400;
 }
 
 function isNewProduct(body: unknown): body is NewProduct {

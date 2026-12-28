@@ -213,7 +213,8 @@ A Product is shown as:
 - `unit` is always `pcs` (pieces), the only Unit.
 - `reorderLevel` is `null` when the Product has no Reorder level.
 - `stock` is the quantity in the warehouse right now: the Product's Receipts minus its Write-offs, never negative. It is 0 for a Product without Movements.
-- `lowStock` is `true` when the Product has a Reorder level and its Stock is strictly below it. With Reorder level 5, Stock 5 is not Low stock and Stock 4 is.
+- `lowStock` is `true` when the Product is not Archived, has a Reorder level and its Stock is strictly below it. With Reorder level 5, Stock 5 is not Low stock and Stock 4 is. An Archived Product is never Low stock.
+- `archived` is `true` for a Product the warehouse no longer keeps, see [Deleting and archiving Products](#deleting-and-archiving-products).
 
 The fields of a Product follow these rules, both when it is created and when it is changed:
 
@@ -224,14 +225,14 @@ The fields of a Product follow these rules, both when it is created and when it 
 - `409 {"error":"sku_taken"}`: another Product has this SKU in any letter case. A Product's SKU can be changed to its own SKU in another letter case.
 - `400 {"error":"invalid_request"}`: malformed JSON, a body that is not an object, or a field of the wrong JSON type (for example `reorderLevel` as a string). Unknown fields are ignored.
 
-The name and SKU are trimmed, and the SKU is kept in the letter case given. A path id that is not plain decimal digits gives `400 {"error":"invalid_request"}`, and one no Product has gives `404 {"error":"not_found"}`. When several things are wrong, the first of these wins: `400 invalid_request`, `404 not_found`, a field's `400` code, `409`.
+The name and SKU are trimmed, and the SKU is kept in the letter case given. A path id that is not plain decimal digits gives `400 {"error":"invalid_request"}`, and one no Product has gives `404 {"error":"not_found"}`. When several things are wrong, the first of these wins: `400 invalid_request`, `404 not_found`, a field's `400` code, `409 product_archived`, any other `409`.
 
 ### `POST /products`
 
 Body `{"name": "...", "sku": "...", "unit"?: "pcs", "reorderLevel"?: <number> | null}`. `name` and `sku` are required. Without `unit` the Product is counted in pieces, and without `reorderLevel` it has no Reorder level.
 
 - `201` with the Product: Stock 0, not Archived
-- the field errors above; a missing `name` or `sku` gives `400 {"error":"invalid_request"}`
+- the field errors above; a missing `name` or `sku` gives `400 {"error":"invalid_request"}`. The SKU of an Archived Product stays taken.
 
 ```sh
 curl -i -b cookies.txt -H 'Content-Type: application/json' \
@@ -241,7 +242,7 @@ curl -i -b cookies.txt -H 'Content-Type: application/json' \
 
 ### `GET /products/:id`
 
-- `200` with the Product
+- `200` with the Product, Archived or not
 - `400 {"error":"invalid_request"}` / `404 {"error":"not_found"}` for a bad or unknown id
 
 ```sh
@@ -254,6 +255,7 @@ Body: any of `name`, `sku`, `unit` and `reorderLevel`, with the same rules as cr
 
 - `200` with the updated Product
 - the field errors above, and `400 {"error":"invalid_request"}` / `404 {"error":"not_found"}` for a bad or unknown id
+- `409 {"error":"product_archived"}`: the Product is Archived and takes no edits, not even an empty `{}`. Unarchive it first.
 
 ```sh
 curl -i -b cookies.txt -X PATCH -H 'Content-Type: application/json' \
@@ -291,11 +293,12 @@ Responses:
 - `400 {"error":"invalid_type"}`: `type` is neither `receipt` nor `write-off`
 - `400 {"error":"invalid_quantity"}`: `quantity` is not a whole number from 1 to 1,000,000
 - `400 {"error":"invalid_note"}`: `note` is longer than 500 characters after trimming
+- `409 {"error":"product_archived"}`: the Product is Archived and takes no Movements. Nothing is recorded. Unarchive it first.
 - `409 {"error":"insufficient_stock"}`: a Write-off of more than the current Stock, including any Write-off on a Product with no Movements. Nothing is recorded. A Write-off of exactly the Stock is accepted and leaves Stock 0.
 - `400 {"error":"invalid_request"}`: malformed JSON, a body that is not an object, a missing `type` or `quantity`, or a field of the wrong JSON type (for example `quantity` as a string); also a path id that is not plain decimal digits
 - `404 {"error":"not_found"}`: no Product has this id
 
-When several things are wrong, the first of these wins: `400 invalid_request`, `404 not_found`, a field's `400` code, `409 insufficient_stock`.
+When several things are wrong, the first of these wins: `400 invalid_request`, `404 not_found`, a field's `400` code, `409 product_archived`, `409 insufficient_stock`.
 
 ```sh
 curl -i -b cookies.txt -H 'Content-Type: application/json' \
@@ -328,30 +331,33 @@ The response is `200 {"items": [...], "total": N}`, where `total` counts every e
 
 ### `GET /products`
 
-The Stock list: every Product with its current Stock and Low stock flag, each shown as above. Products with Stock 0 are included. Paginated, see [Pagination](#pagination).
+The Stock list: every Product that is not Archived, with its current Stock and Low stock flag, each shown as above. Products with Stock 0 are included. Paginated, see [Pagination](#pagination).
 
 Sorted by name without regard to letter case, then by SKU without regard to letter case, then by id. Letter case is ignored beyond ASCII too, so `Блюдце` and `блюдце` sort together, as `Bowl` and `bowl` do. The id only keeps the order fixed when two Products have the same name and SKU apart from letter case.
 
-Filter:
+Filters:
 
-- `lowStock=true`: only the Products that are Low stock, the ones to order again.
+- `archived=true`: only the Archived Products, to find one again.
+- `archived=false`, or left out: only the Products that are not Archived, the everyday Stock list.
+- `lowStock=true`: only the Products that are Low stock, the ones to order again. An Archived Product is never Low stock, so `archived=true&lowStock=true` is always empty.
 - `lowStock=false`: only the Products that are not Low stock, including those without a Reorder level.
-- Left out: every Product.
+- `lowStock` left out: both.
 
-`lowStock` accepts exactly `true` or `false`.
+The two filters combine: `archived=false&lowStock=false` lists the Products in use that need no ordering. Each accepts exactly `true` or `false`.
 
-- `200 {"items": [<Product>, ...], "total": N}`, where `total` counts every Product that matches the filter, not only this page
-- `400 {"error":"invalid_request"}`: a `lowStock` other than `true` or `false` (including another letter case or the filter given twice), or a bad `limit` or `offset`
+- `200 {"items": [<Product>, ...], "total": N}`, where `total` counts every Product that matches both filters, not only this page
+- `400 {"error":"invalid_request"}`: an `archived` or `lowStock` other than `true` or `false` (including another letter case or the filter given twice), or a bad `limit` or `offset`
 
 ```sh
 curl -i -b cookies.txt 'http://localhost:3000/products?lowStock=true&limit=20'
+curl -i -b cookies.txt 'http://localhost:3000/products?archived=true'
 ```
 
 ### `GET /products/:id/movements`
 
 The Product's Movement history: its Movements, newest first, each shown as above with the Stock right after it and the User who recorded it. Paginated, see [Pagination](#pagination).
 
-- `200 {"items": [<Movement>, ...], "total": N}`. A Product without Movements gives `{"items": [], "total": 0}`.
+- `200 {"items": [<Movement>, ...], "total": N}`, Archived or not. A Product without Movements gives `{"items": [], "total": 0}`.
 - `400 {"error":"invalid_request"}`: a bad `limit` or `offset`, or a path id that is not plain decimal digits
 - `404 {"error":"not_found"}`: no Product has this id
 
@@ -359,6 +365,50 @@ A bad `limit` or `offset` is answered before an unknown Product.
 
 ```sh
 curl -i -b cookies.txt 'http://localhost:3000/products/1/movements?limit=20&offset=20'
+```
+
+### Deleting and archiving Products
+
+A Product with no Movements, for example one added by mistake, can be deleted. One with Movements cannot, because its history must never be lost (ADR 0006). Once its Stock is 0 it can be archived instead. An Archived Product:
+
+- leaves the everyday Stock list, and is listed with `GET /products?archived=true`;
+- takes no new Movements and no edits: both give `409 {"error":"product_archived"}`;
+- is never Low stock;
+- keeps its SKU taken, in any letter case;
+- can still be read with `GET /products/:id`, together with its history at `GET /products/:id/movements`.
+
+It can be unarchived, and then takes Movements and edits again.
+
+On all three endpoints below, a path id that is not plain decimal digits gives `400 {"error":"invalid_request"}`, and one no Product has gives `404 {"error":"not_found"}`, before any `409`.
+
+#### `DELETE /products/:id`
+
+- `204` with no body. The Product is gone, Archived or not: `GET /products/:id` gives `404`, and its SKU can be used again.
+- `409 {"error":"product_has_movements"}`: the Product has a Movement. Nothing changes. Archive it instead.
+
+```sh
+curl -i -b cookies.txt -X DELETE http://localhost:3000/products/1
+```
+
+#### `POST /products/:id/archive`
+
+No body.
+
+- `200` with the Product, now `"archived": true`. Archiving an Archived Product returns it unchanged.
+- `409 {"error":"stock_not_zero"}`: the Product's Stock is not 0. Nothing changes. Write off what is left first.
+
+```sh
+curl -i -b cookies.txt -X POST http://localhost:3000/products/1/archive
+```
+
+#### `POST /products/:id/unarchive`
+
+No body.
+
+- `200` with the Product, now `"archived": false`. Unarchiving a Product that is not Archived returns it unchanged.
+
+```sh
+curl -i -b cookies.txt -X POST http://localhost:3000/products/1/unarchive
 ```
 
 ## Errors
@@ -374,7 +424,7 @@ src/
   cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
   users.ts             Users module: creating (with validation), listing and deleting Users, and checking credentials, shared by the API and the CLI
-  stock-keeping.ts     Stock keeping module: creating (with validation), reading, listing (filtered and paged) and changing Products, with their Stock and Low stock flag; recording and listing Movements
+  stock-keeping.ts     Stock keeping module: creating (with validation), reading, listing (filtered and paged), changing, deleting, archiving and unarchiving Products, with their Stock and Low stock flag; recording and listing Movements
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
   auth/middleware.ts   deny-by-default authentication middleware and the requireAdmin guard
@@ -384,7 +434,7 @@ src/
   routes/health.ts     GET /health
   routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
   routes/users.ts      GET /users, POST /users, DELETE /users/:id (Admin-only)
-  routes/products.ts   GET /products, POST /products, GET /products/:id, PATCH /products/:id, POST /products/:id/movements, GET /products/:id/movements
+  routes/products.ts   GET /products, POST /products, GET /products/:id, PATCH /products/:id, DELETE /products/:id, POST /products/:id/archive, POST /products/:id/unarchive, POST /products/:id/movements, GET /products/:id/movements
   routes/ids.ts        parsePathId: reads a numeric id in a path, shared by the routers
   routes/pagination.ts parsePagination: reads the limit and offset of a paginated list, shared by the list endpoints
   routes/errors.ts     JSON 404 and error handlers
