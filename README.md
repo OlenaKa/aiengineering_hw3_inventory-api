@@ -1,6 +1,6 @@
 # Inventory API
 
-HTTP API for inventory management in a small shop. So far it has the database wiring, a health check and authentication of Users: every endpoint except the health check and login requires a Session ([ADR 0003](docs/adr/0003-deny-by-default-authentication.md)).
+HTTP API for inventory management in a small shop. So far it has the database wiring, a health check, authentication of Users and User management by Admins: every endpoint except the health check and login requires a Session ([ADR 0003](docs/adr/0003-deny-by-default-authentication.md)).
 
 ## Stack
 
@@ -143,7 +143,55 @@ curl -i -c cookies.txt -H 'Content-Type: application/json' \
 curl -i -b cookies.txt http://localhost:3000/auth/me
 ```
 
-### Errors
+## Managing Users
+
+Only an Admin may list, add and delete Users; this is the only thing an Admin can do that a Worker cannot. Every endpoint in this section is Admin-only:
+
+- `401 {"error":"unauthenticated"}` without a valid Session
+- `403 {"error":"forbidden"}` for a Worker
+
+The Role is the one stored for the User at the time of the request. Every other endpoint is open to any logged-in User. To make a new endpoint Admin-only, put `requireAdmin` (from `src/auth/middleware.ts`) before its handler, as `src/routes/users.ts` does.
+
+### `GET /users`
+
+Returns `200 [{"id", "email", "name", "role"}, ...]` with every User, oldest first. Password hashes are never included.
+
+```sh
+curl -i -b cookies.txt http://localhost:3000/users
+```
+
+### `POST /users`
+
+Body `{"email": "...", "name": "...", "password": "...", "role": "admin" | "worker"}`. Creates the User with the same rules as the CLI. The new User can log in with that password at once. An Admin can create another Admin.
+
+- `201 {"id", "email", "name", "role"}`, with the email trimmed and lower-cased and the name trimmed
+- `400 {"error":"invalid_email"}`: not of the form `local@domain`, or contains whitespace
+- `400 {"error":"invalid_name"}`: empty or longer than 100 characters after trimming
+- `400 {"error":"invalid_role"}`: neither `admin` nor `worker`
+- `400 {"error":"password_too_short"}` / `400 {"error":"password_too_long"}`: shorter than 8 or longer than 256 characters
+- `409 {"error":"email_taken"}`: the email is already in use, in any letter case
+- `400 {"error":"invalid_request"}`: malformed JSON, or a missing or non-string field
+
+```sh
+curl -i -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"email":"taras@example.com","name":"Taras","password":"a long passphrase","role":"worker"}' \
+  http://localhost:3000/users
+```
+
+### `DELETE /users/:id`
+
+Deletes the User and ends all of their Sessions at once: their next request gets `401 {"error":"unauthenticated"}`, even if they are logged in right now. An Admin can delete another Admin.
+
+- `204` with no body
+- `400 {"error":"invalid_request"}`: the id is not a number (only decimal digits are accepted)
+- `404 {"error":"not_found"}`: no User has this id
+- `409 {"error":"cannot_delete_self"}`: the id is the Admin's own, so at least one Admin always remains
+
+```sh
+curl -i -b cookies.txt -X DELETE http://localhost:3000/users/2
+```
+
+## Errors
 
 Every error is JSON `{"error": "<code>"}`. An unexpected error gives `500 {"error":"internal_error"}`.
 
@@ -155,14 +203,15 @@ src/
   server.ts            entry point: config, database, listen
   cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
-  users.ts             Users module: creating Users (with validation) and checking credentials, shared by the API and the CLI
+  users.ts             Users module: creating (with validation), listing and deleting Users, and checking credentials, shared by the API and the CLI
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
-  auth/middleware.ts   deny-by-default authentication middleware
+  auth/middleware.ts   deny-by-default authentication middleware and the requireAdmin guard
   db/client.ts         createDb(path): opens SQLite and applies migrations
   db/schema.ts         Drizzle table definitions (users, sessions)
   routes/health.ts     GET /health
   routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
+  routes/users.ts      GET /users, POST /users, DELETE /users/:id (Admin-only)
   routes/errors.ts     JSON 404 and error handlers
 drizzle/            generated SQL migrations
 tests/              Vitest + supertest tests

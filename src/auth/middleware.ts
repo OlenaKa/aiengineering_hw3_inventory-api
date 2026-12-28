@@ -24,6 +24,20 @@ export function authenticate(db: Db, now: () => Date): RequestHandler {
   };
 }
 
+/**
+ * Marks an endpoint Admin-only: put it before the handler of each such route.
+ * A Worker gets `403 forbidden`. It goes by the Role `authenticate` read from
+ * the stored User on this request, so it only works on routes mounted after
+ * `authenticate`. Routes without it are open to every logged-in User.
+ */
+export const requireAdmin: RequestHandler = (_req, res, next) => {
+  if (currentUser(res).role !== "admin") {
+    res.status(403).json({ error: "forbidden" });
+    return;
+  }
+  next();
+};
+
 /** The logged-in User. Only for handlers mounted after `authenticate`. */
 export function currentUser(res: Response): User {
   return res.locals.user as User;

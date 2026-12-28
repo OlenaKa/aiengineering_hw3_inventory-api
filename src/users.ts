@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import {
   hashPassword,
   verifyDummyPassword,
@@ -117,4 +117,17 @@ export async function authenticateUser(
   return (await verifyPassword(password, row.passwordHash))
     ? toUser(row)
     : undefined;
+}
+
+/** Every User, oldest first. */
+export function listUsers(db: Db): User[] {
+  return db.select().from(users).orderBy(asc(users.id)).all().map(toUser);
+}
+
+/**
+ * Deletes the User with this id and returns whether there was one. Their
+ * Sessions go with them (`ON DELETE CASCADE`), so they lose access at once.
+ */
+export function deleteUser(db: Db, id: number): boolean {
+  return db.delete(users).where(eq(users.id, id)).run().changes > 0;
 }
