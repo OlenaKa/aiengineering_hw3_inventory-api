@@ -1,6 +1,6 @@
 # 05: Delete and archive Products
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/stock-keeping/spec.md`
 
