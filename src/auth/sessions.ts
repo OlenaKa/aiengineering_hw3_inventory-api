@@ -1,12 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { eq, lte } from "drizzle-orm";
-import type { Db } from "../db/client.js";
+import type { Db, Transaction } from "../db/client.js";
 import { sessions, users } from "../db/schema.js";
 import { toUser, type User } from "../users.js";
 
 export const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
-
-type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");

@@ -1,11 +1,14 @@
 import { Router, type Response } from "express";
+import { currentUser } from "../auth/middleware.js";
 import type { Db } from "../db/client.js";
 import { parsePathId } from "./ids.js";
 import {
   createProduct,
   getProduct,
+  recordMovement,
   updateProduct,
   StockKeepingError,
+  type NewMovement,
   type NewProduct,
   type ProductChanges,
   type StockKeepingErrorCode,
@@ -18,7 +21,7 @@ export interface ProductRouteDeps {
 }
 
 /** Stock keeping, open to every logged-in User. Mounted after `authenticate`. */
-export function productsRouter({ db }: ProductRouteDeps): Router {
+export function productsRouter({ db, now }: ProductRouteDeps): Router {
   const router = Router();
 
   router.post("/products", (req, res) => {
@@ -74,6 +77,35 @@ export function productsRouter({ db }: ProductRouteDeps): Router {
     }
   });
 
+  router.post("/products/:id/movements", (req, res) => {
+    const id = parsePathId(req.params.id);
+    const body: unknown = req.body;
+    if (id === "invalid" || !isNewMovement(body)) {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const { type, quantity, note } = body;
+    try {
+      const movement =
+        id === undefined
+          ? undefined
+          : recordMovement(
+              db,
+              id,
+              { type, quantity, note },
+              now(),
+              currentUser(res),
+            );
+      if (!movement) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.status(201).json(movement);
+    } catch (error) {
+      answerBrokenRule(res, error);
+    }
+  });
+
   return router;
 }
 
@@ -84,7 +116,7 @@ function answerBrokenRule(res: Response, error: unknown): void {
 }
 
 function statusOf(code: StockKeepingErrorCode): number {
-  return code === "sku_taken" ? 409 : 400;
+  return code === "sku_taken" || code === "insufficient_stock" ? 409 : 400;
 }
 
 function isNewProduct(body: unknown): body is NewProduct {
@@ -106,5 +138,18 @@ function isProductChanges(body: unknown): body is ProductChanges {
     (reorderLevel === undefined ||
       reorderLevel === null ||
       typeof reorderLevel === "number")
+  );
+}
+
+/** Whether the body is an object with a Movement's fields of the right JSON types. */
+function isNewMovement(body: unknown): body is NewMovement {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return false;
+  }
+  const { type, quantity, note } = body as Record<string, unknown>;
+  return (
+    typeof type === "string" &&
+    typeof quantity === "number" &&
+    (note === undefined || note === null || typeof note === "string")
   );
 }

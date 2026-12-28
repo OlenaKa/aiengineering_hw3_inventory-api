@@ -72,3 +72,38 @@ export const products = sqliteTable(
     ),
   ],
 );
+
+export const movementTypes = ["receipt", "write-off"] as const;
+export type MovementType = (typeof movementTypes)[number];
+
+/**
+ * Append-only: a Movement is never changed or deleted (ADR 0005). A Product's
+ * Stock is the `stock_after` of its latest Movement, or 0 without Movements.
+ */
+export const movements = sqliteTable(
+  "movements",
+  {
+    // Only increases, so newest first means descending id.
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    type: text("type", { enum: movementTypes }).notNull(),
+    quantity: integer("quantity").notNull(),
+    // The Product's Stock right after this Movement.
+    stockAfter: integer("stock_after").notNull(),
+    note: text("note"),
+    recordedAt: integer("recorded_at", { mode: "timestamp_ms" }).notNull(),
+    // A snapshot of the User who recorded it (ADR 0004). Not a foreign key:
+    // the User may since have been deleted.
+    recordedByUserId: integer("recorded_by_user_id").notNull(),
+    recordedByName: text("recorded_by_name").notNull(),
+    recordedByEmail: text("recorded_by_email").notNull(),
+  },
+  (t) => [
+    index("movements_product_id_id_idx").on(t.productId, t.id),
+    check("movements_type_check", sql`${t.type} in ('receipt', 'write-off')`),
+    check("movements_quantity_check", sql`${t.quantity} between 1 and 1000000`),
+    check("movements_stock_after_check", sql`${t.stockAfter} >= 0`),
+  ],
+);

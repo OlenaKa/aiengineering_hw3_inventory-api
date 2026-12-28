@@ -193,7 +193,7 @@ curl -i -b cookies.txt -X DELETE http://localhost:3000/users/2
 
 ## Stock keeping
 
-The warehouse keeps a catalogue of Products, each with a name, a SKU and a Unit. See [`GLOSSARY.md`](GLOSSARY.md) for the terms. Every endpoint in this section is open to any logged-in User, Worker or Admin, and answers `401 {"error":"unauthenticated"}` without a valid Session.
+The warehouse keeps a catalogue of Products, each with a name, a SKU and a Unit. Goods come in through a Receipt and leave through a Write-off, and a Product's Stock is its Receipts minus its Write-offs. See [`GLOSSARY.md`](GLOSSARY.md) for the terms. Every endpoint in this section is open to any logged-in User, Worker or Admin, and answers `401 {"error":"unauthenticated"}` without a valid Session.
 
 A Product is shown as:
 
@@ -212,8 +212,8 @@ A Product is shown as:
 
 - `unit` is always `pcs` (pieces), the only Unit.
 - `reorderLevel` is `null` when the Product has no Reorder level.
-- `stock` is the quantity in the warehouse right now. It is 0 for now, since there is no way to record Receipts and Write-offs yet.
-- `lowStock` is `true` when the Product has a Reorder level and its Stock is strictly below it. So with Stock 0, every Product with a Reorder level is Low stock.
+- `stock` is the quantity in the warehouse right now: the Product's Receipts minus its Write-offs, never negative. It is 0 for a Product without Movements.
+- `lowStock` is `true` when the Product has a Reorder level and its Stock is strictly below it. With Reorder level 5, Stock 5 is not Low stock and Stock 4 is.
 
 The fields of a Product follow these rules, both when it is created and when it is changed:
 
@@ -261,6 +261,60 @@ curl -i -b cookies.txt -X PATCH -H 'Content-Type: application/json' \
   http://localhost:3000/products/1
 ```
 
+### `POST /products/:id/movements`
+
+Records a Movement of the Product: a Receipt (`"type": "receipt"`) adds its quantity to the Stock, and a Write-off (`"type": "write-off"`) takes it away, whatever the reason (sale, damage, own use). Body `{"type": "receipt" | "write-off", "quantity": <number>, "note"?: "..." | null}`.
+
+The server stamps the Movement with the current time and with the logged-in User; neither can be set by the client. A Movement is shown as:
+
+```json
+{
+  "id": 1,
+  "productId": 1,
+  "type": "receipt",
+  "quantity": 10,
+  "stockAfter": 10,
+  "note": "Delivery 42",
+  "recordedAt": "2026-03-02T09:00:00.000Z",
+  "recordedBy": { "id": 2, "name": "Taras", "email": "taras@example.com" }
+}
+```
+
+- `stockAfter` is the Product's Stock right after this Movement.
+- `note` is trimmed, and `null` when there is none (left out, `null`, or empty after trimming).
+- `recordedAt` is an ISO 8601 time.
+- `recordedBy` is a copy of the User who recorded it, taken at that moment. It stays the same even after that User is deleted (ADR 0004).
+
+Responses:
+
+- `201` with the Movement
+- `400 {"error":"invalid_type"}`: `type` is neither `receipt` nor `write-off`
+- `400 {"error":"invalid_quantity"}`: `quantity` is not a whole number from 1 to 1,000,000
+- `400 {"error":"invalid_note"}`: `note` is longer than 500 characters after trimming
+- `409 {"error":"insufficient_stock"}`: a Write-off of more than the current Stock, including any Write-off on a Product with no Movements. Nothing is recorded. A Write-off of exactly the Stock is accepted and leaves Stock 0.
+- `400 {"error":"invalid_request"}`: malformed JSON, a body that is not an object, a missing `type` or `quantity`, or a field of the wrong JSON type (for example `quantity` as a string); also a path id that is not plain decimal digits
+- `404 {"error":"not_found"}`: no Product has this id
+
+When several things are wrong, the first of these wins: `400 invalid_request`, `404 not_found`, a field's `400` code, `409 insufficient_stock`.
+
+```sh
+curl -i -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"type":"receipt","quantity":10,"note":"Delivery 42"}' \
+  http://localhost:3000/products/1/movements
+```
+
+#### Correcting a mistake
+
+A Movement can never be changed or deleted, and there is no endpoint for it (ADR 0005). To correct a mistake, record the opposite Movement, with a note that explains it. For example, if a Receipt of 10 should have been 1, record a Write-off of 9:
+
+```sh
+curl -i -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"type":"write-off","quantity":9,"note":"Correction: delivery 42 was 1, not 10"}' \
+  http://localhost:3000/products/1/movements
+```
+
+Correcting a Receipt whose goods were already written off can be refused with `insufficient_stock`. That is intended: Stock never goes negative.
+
 ## Errors
 
 Every error is JSON `{"error": "<code>"}`. An unexpected error gives `500 {"error":"internal_error"}`.
@@ -274,17 +328,17 @@ src/
   cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
   users.ts             Users module: creating (with validation), listing and deleting Users, and checking credentials, shared by the API and the CLI
-  stock-keeping.ts     Stock keeping module: creating (with validation), reading and changing Products, with their Stock and Low stock flag
+  stock-keeping.ts     Stock keeping module: creating (with validation), reading and changing Products, with their Stock and Low stock flag; recording Movements
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
   auth/middleware.ts   deny-by-default authentication middleware and the requireAdmin guard
   db/client.ts         createDb(path): opens SQLite and applies migrations
-  db/schema.ts         Drizzle table definitions (users, sessions, products)
+  db/schema.ts         Drizzle table definitions (users, sessions, products, movements)
   db/errors.ts         recognising database errors, such as a broken unique index
   routes/health.ts     GET /health
   routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
   routes/users.ts      GET /users, POST /users, DELETE /users/:id (Admin-only)
-  routes/products.ts   POST /products, GET /products/:id, PATCH /products/:id
+  routes/products.ts   POST /products, GET /products/:id, PATCH /products/:id, POST /products/:id/movements
   routes/ids.ts        parsePathId: reads a numeric id in a path, shared by the routers
   routes/errors.ts     JSON 404 and error handlers
 drizzle/            generated SQL migrations

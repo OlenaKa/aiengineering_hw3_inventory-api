@@ -13,6 +13,9 @@ export type Db = BetterSQLite3Database<typeof schema> & {
   $client: Database.Database;
 };
 
+/** A transaction on a `Db`, as `db.transaction` passes it to its callback. */
+export type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
 // Resolves to <project root>/drizzle from both src/db and dist/db.
 const migrationsFolder = fileURLToPath(
   new URL("../../drizzle", import.meta.url),

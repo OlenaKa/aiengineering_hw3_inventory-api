@@ -595,6 +595,13 @@ const endpoints: [
     200,
     { name: "Renamed" },
   ],
+  [
+    "POST /products/:id/movements",
+    "post",
+    (id) => `/products/${id}/movements`,
+    201,
+    { type: "receipt", quantity: 1 },
+  ],
 ];
 
 describe("access to Products", () => {

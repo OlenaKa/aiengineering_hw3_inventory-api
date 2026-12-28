@@ -1,7 +1,15 @@
-import { eq } from "drizzle-orm";
-import type { Db } from "./db/client.js";
+import { desc, eq } from "drizzle-orm";
+import type { Db, Transaction } from "./db/client.js";
 import { isUniqueViolation } from "./db/errors.js";
-import { products, units, type Unit } from "./db/schema.js";
+import {
+  movements,
+  movementTypes,
+  products,
+  units,
+  type MovementType,
+  type Unit,
+} from "./db/schema.js";
+import type { User } from "./users.js";
 
 /** A Product as shown to the outside world, with its Stock. */
 export interface Product {
@@ -25,12 +33,34 @@ export interface NewProduct {
 /** Changes to a Product: a field left out stays as it is. */
 export type ProductChanges = Partial<NewProduct>;
 
+/** A Movement as shown to the outside world, with the Stock right after it. */
+export interface Movement {
+  id: number;
+  productId: number;
+  type: MovementType;
+  quantity: number;
+  stockAfter: number;
+  note: string | null;
+  recordedAt: Date;
+  recordedBy: { id: number; name: string; email: string };
+}
+
+export interface NewMovement {
+  type: string;
+  quantity: number;
+  note?: string | null;
+}
+
 export type StockKeepingErrorCode =
   | "invalid_name"
   | "invalid_sku"
   | "invalid_unit"
   | "invalid_reorder_level"
-  | "sku_taken";
+  | "invalid_type"
+  | "invalid_quantity"
+  | "invalid_note"
+  | "sku_taken"
+  | "insufficient_stock";
 
 /** Thrown by the Stock keeping module when the input breaks one of its rules. */
 export class StockKeepingError extends Error {
@@ -43,10 +73,10 @@ export class StockKeepingError extends Error {
 export const MAX_PRODUCT_NAME_LENGTH = 100;
 export const MAX_SKU_LENGTH = 50;
 export const MAX_REORDER_LEVEL = 1_000_000;
+export const MAX_QUANTITY = 1_000_000;
+export const MAX_NOTE_LENGTH = 500;
 
-function toProduct(row: typeof products.$inferSelect): Product {
-  // No Movements exist yet, so every Product's Stock is 0.
-  const stock = 0;
+function toProduct(row: typeof products.$inferSelect, stock: number): Product {
   const archived = row.archivedAt !== null;
   return {
     id: row.id,
@@ -68,15 +98,17 @@ export function createProduct(db: Db, input: NewProduct): Product {
     unit: validUnit(input.unit ?? "pcs"),
     reorderLevel: validReorderLevel(input.reorderLevel ?? null),
   };
-  return toProduct(
-    refuseTakenSku(() => db.insert(products).values(values).returning().get()),
+  const row = refuseTakenSku(() =>
+    db.insert(products).values(values).returning().get(),
   );
+  // A new Product has no Movements yet.
+  return toProduct(row, 0);
 }
 
 /** The Product with this id, Archived or not, or `undefined`. */
 export function getProduct(db: Db, id: number): Product | undefined {
   const row = findProductRow(db, id);
-  return row && toProduct(row);
+  return row && toProduct(row, currentStock(db, id));
 }
 
 /**
@@ -98,7 +130,8 @@ export function updateProduct(
   if (changes.reorderLevel !== undefined) {
     values.reorderLevel = validReorderLevel(changes.reorderLevel);
   }
-  if (Object.keys(values).length === 0) return toProduct(row);
+  const stock = currentStock(db, id);
+  if (Object.keys(values).length === 0) return toProduct(row, stock);
   const updated = refuseTakenSku(() =>
     db
       .update(products)
@@ -108,10 +141,10 @@ export function updateProduct(
       .get(),
   );
   // Read just above, and this runs synchronously, so the row is still there.
-  return toProduct(updated!);
+  return toProduct(updated!, stock);
 }
 
-function findProductRow(db: Db, id: number) {
+function findProductRow(db: Db | Transaction, id: number) {
   return db.select().from(products).where(eq(products.id, id)).get();
 }
 
@@ -161,4 +194,99 @@ function validReorderLevel(level: number | null): number | null {
     throw new StockKeepingError("invalid_reorder_level");
   }
   return level;
+}
+
+/**
+ * Records a Movement of the Product with this id, at `recordedAt`, by
+ * `recordedBy`, and returns it, or `undefined` if there is no such Product.
+ * A Write-off of more than the current Stock is refused, so Stock is never
+ * negative.
+ *
+ * Reading the Stock, checking it and inserting the Movement happen in one
+ * transaction, so no other Movement can come in between (ADR 0005).
+ */
+export function recordMovement(
+  db: Db,
+  productId: number,
+  input: NewMovement,
+  recordedAt: Date,
+  recordedBy: User,
+): Movement | undefined {
+  return db.transaction((tx) => {
+    if (!findProductRow(tx, productId)) return undefined;
+    const type = validType(input.type);
+    const quantity = validQuantity(input.quantity);
+    const note = validNote(input.note);
+    const stock = currentStock(tx, productId);
+    const stockAfter = type === "receipt" ? stock + quantity : stock - quantity;
+    if (stockAfter < 0) throw new StockKeepingError("insufficient_stock");
+    const row = tx
+      .insert(movements)
+      .values({
+        productId,
+        type,
+        quantity,
+        stockAfter,
+        note,
+        recordedAt,
+        recordedByUserId: recordedBy.id,
+        recordedByName: recordedBy.name,
+        recordedByEmail: recordedBy.email,
+      })
+      .returning()
+      .get();
+    return toMovement(row);
+  });
+}
+
+/** The Product's Stock: its latest Movement's `stock_after`, or 0 without Movements. */
+function currentStock(db: Db | Transaction, productId: number): number {
+  const latest = db
+    .select({ stockAfter: movements.stockAfter })
+    .from(movements)
+    .where(eq(movements.productId, productId))
+    .orderBy(desc(movements.id))
+    .limit(1)
+    .get();
+  return latest?.stockAfter ?? 0;
+}
+
+function toMovement(row: typeof movements.$inferSelect): Movement {
+  return {
+    id: row.id,
+    productId: row.productId,
+    type: row.type,
+    quantity: row.quantity,
+    stockAfter: row.stockAfter,
+    note: row.note,
+    recordedAt: row.recordedAt,
+    recordedBy: {
+      id: row.recordedByUserId,
+      name: row.recordedByName,
+      email: row.recordedByEmail,
+    },
+  };
+}
+
+function validType(type: string): MovementType {
+  if (!(movementTypes as readonly string[]).includes(type)) {
+    throw new StockKeepingError("invalid_type");
+  }
+  return type as MovementType;
+}
+
+function validQuantity(quantity: number): number {
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) {
+    throw new StockKeepingError("invalid_quantity");
+  }
+  return quantity;
+}
+
+/** The note trimmed, or `null` for no note. */
+function validNote(raw: string | null | undefined): string | null {
+  const note = raw?.trim() ?? "";
+  if (note.length > MAX_NOTE_LENGTH) {
+    throw new StockKeepingError("invalid_note");
+  }
+  return note === "" ? null : note;
 }
