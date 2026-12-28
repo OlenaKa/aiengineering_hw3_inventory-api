@@ -1,6 +1,6 @@
 # 03: Logout and Session lifecycle
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/auth/spec.md`
 
