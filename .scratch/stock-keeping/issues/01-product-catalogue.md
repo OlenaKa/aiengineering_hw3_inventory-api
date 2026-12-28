@@ -1,6 +1,6 @@
 # 01: Create, view and edit Products
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/stock-keeping/spec.md`
 
