@@ -2,9 +2,11 @@ import { Router, type Response } from "express";
 import { currentUser } from "../auth/middleware.js";
 import type { Db } from "../db/client.js";
 import { parsePathId } from "./ids.js";
+import { parsePagination } from "./pagination.js";
 import {
   createProduct,
   getProduct,
+  listMovements,
   recordMovement,
   updateProduct,
   StockKeepingError,
@@ -104,6 +106,21 @@ export function productsRouter({ db, now }: ProductRouteDeps): Router {
     } catch (error) {
       answerBrokenRule(res, error);
     }
+  });
+
+  router.get("/products/:id/movements", (req, res) => {
+    const id = parsePathId(req.params.id);
+    const paging = parsePagination(req.query);
+    if (id === "invalid" || paging === "invalid") {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    const page = id === undefined ? undefined : listMovements(db, id, paging);
+    if (!page) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.status(200).json(page);
   });
 
   return router;

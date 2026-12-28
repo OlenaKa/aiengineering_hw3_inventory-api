@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { count, desc, eq } from "drizzle-orm";
 import type { Db, Transaction } from "./db/client.js";
 import { isUniqueViolation } from "./db/errors.js";
 import {
@@ -49,6 +49,18 @@ export interface NewMovement {
   type: string;
   quantity: number;
   note?: string | null;
+}
+
+/** Which page of a list to read: at most `limit` entries, after skipping `offset`. */
+export interface Paging {
+  limit: number;
+  offset: number;
+}
+
+/** One page of a list, with the number of entries in the whole list. */
+export interface Page<T> {
+  items: T[];
+  total: number;
 }
 
 export type StockKeepingErrorCode =
@@ -237,6 +249,34 @@ export function recordMovement(
       .get();
     return toMovement(row);
   });
+}
+
+/**
+ * One page of the Movements of the Product with this id, Archived or not,
+ * newest first, or `undefined` if there is no such Product. Ids only increase,
+ * so newest first is descending id.
+ */
+export function listMovements(
+  db: Db,
+  productId: number,
+  { limit, offset }: Paging,
+): Page<Movement> | undefined {
+  if (!findProductRow(db, productId)) return undefined;
+  const rows = db
+    .select()
+    .from(movements)
+    .where(eq(movements.productId, productId))
+    .orderBy(desc(movements.id))
+    .limit(limit)
+    .offset(offset)
+    .all();
+  // COUNT without GROUP BY always gives exactly one row.
+  const { total } = db
+    .select({ total: count() })
+    .from(movements)
+    .where(eq(movements.productId, productId))
+    .get()!;
+  return { items: rows.map(toMovement), total };
 }
 
 /** The Product's Stock: its latest Movement's `stock_after`, or 0 without Movements. */

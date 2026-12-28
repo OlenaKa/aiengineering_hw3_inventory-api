@@ -315,6 +315,31 @@ curl -i -b cookies.txt -H 'Content-Type: application/json' \
 
 Correcting a Receipt whose goods were already written off can be refused with `insufficient_stock`. That is intended: Stock never goes negative.
 
+### Pagination
+
+Lists come one page at a time, chosen with two query parameters:
+
+- `limit`: how many entries to return, a whole number from 1 to 200. Default 50.
+- `offset`: how many entries to skip first, a whole number of at least 0. Default 0. An offset past the end gives an empty `items`.
+
+Both accept only plain decimal digits. Any other value (`0` or `201` as the `limit`, a negative number, a fraction, text, an empty value, or a parameter given twice) gives `400 {"error":"invalid_request"}`.
+
+The response is `200 {"items": [...], "total": N}`, where `total` counts every entry of the list, not only this page. For example, with 120 entries, `?limit=50&offset=100` returns the last 20, with `"total": 120`.
+
+### `GET /products/:id/movements`
+
+The Product's Movement history: its Movements, newest first, each shown as above with the Stock right after it and the User who recorded it. Paginated, see [Pagination](#pagination).
+
+- `200 {"items": [<Movement>, ...], "total": N}`. A Product without Movements gives `{"items": [], "total": 0}`.
+- `400 {"error":"invalid_request"}`: a bad `limit` or `offset`, or a path id that is not plain decimal digits
+- `404 {"error":"not_found"}`: no Product has this id
+
+A bad `limit` or `offset` is answered before an unknown Product.
+
+```sh
+curl -i -b cookies.txt 'http://localhost:3000/products/1/movements?limit=20&offset=20'
+```
+
 ## Errors
 
 Every error is JSON `{"error": "<code>"}`. An unexpected error gives `500 {"error":"internal_error"}`.
@@ -328,7 +353,7 @@ src/
   cli/user-create.ts   npm run user:create: creates a User through the Users module
   config.ts            environment configuration
   users.ts             Users module: creating (with validation), listing and deleting Users, and checking credentials, shared by the API and the CLI
-  stock-keeping.ts     Stock keeping module: creating (with validation), reading and changing Products, with their Stock and Low stock flag; recording Movements
+  stock-keeping.ts     Stock keeping module: creating (with validation), reading and changing Products, with their Stock and Low stock flag; recording and listing Movements
   auth/password.ts     scrypt password hashing
   auth/sessions.ts     Sessions: start one at login (replacing the browser's old one, deleting expired ones), look up by token, delete one
   auth/middleware.ts   deny-by-default authentication middleware and the requireAdmin guard
@@ -338,8 +363,9 @@ src/
   routes/health.ts     GET /health
   routes/auth.ts       POST /auth/login, POST /auth/logout, GET /auth/me
   routes/users.ts      GET /users, POST /users, DELETE /users/:id (Admin-only)
-  routes/products.ts   POST /products, GET /products/:id, PATCH /products/:id, POST /products/:id/movements
+  routes/products.ts   POST /products, GET /products/:id, PATCH /products/:id, POST /products/:id/movements, GET /products/:id/movements
   routes/ids.ts        parsePathId: reads a numeric id in a path, shared by the routers
+  routes/pagination.ts parsePagination: reads the limit and offset of a paginated list, shared by the list endpoints
   routes/errors.ts     JSON 404 and error handlers
 drizzle/            generated SQL migrations
 tests/              Vitest + supertest tests
