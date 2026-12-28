@@ -1,6 +1,6 @@
 # 04: Admin manages Users
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/auth/spec.md`
 
